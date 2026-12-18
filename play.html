@@ -76,40 +76,27 @@
    HEALTHCARE AUDIO  (Web Audio API - synthesized, no files)
    ============================================================ */
 const HCAudio = (function () {
-    let ctx = null, hbTimer = null;
+    let ctx = null;
     function ac() {
         if (!ctx) { try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; } }
         if (ctx.state === 'suspended') ctx.resume();
         return ctx;
     }
-    function tone(freq, delay, dur, type, gain, sweepTo) {
-        const c = ac(); if (!c) return;
-        const t0 = c.currentTime + delay;
-        const o = c.createOscillator(), g = c.createGain();
-        o.type = type || 'sine';
-        o.frequency.setValueAtTime(freq, t0);
-        if (sweepTo) o.frequency.exponentialRampToValueAtTime(sweepTo, t0 + dur);
-        g.gain.setValueAtTime(0.0001, t0);
-        g.gain.exponentialRampToValueAtTime(gain || 0.3, t0 + 0.012);
-        g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-        o.connect(g); g.connect(c.destination);
-        o.start(t0); o.stop(t0 + dur + 0.05);
-    }
-    function lubDub() { tone(70, 0, 0.11, 'sine', 0.45); tone(52, 0.16, 0.14, 'sine', 0.32); }
     return {
         unlock() { ac(); },
-        beep()    { tone(1046, 0, 0.09, 'sine', 0.35); },
-        buzzIn()  { tone(1046, 0, 0.08, 'square', 0.28); tone(1318, 0.10, 0.16, 'square', 0.28); },
-        correct() { tone(523, 0, 0.12, 'sine', 0.3); tone(659, 0.11, 0.12, 'sine', 0.3); tone(784, 0.22, 0.30, 'sine', 0.32); },
-        flatline(){ tone(880, 0, 1.10, 'sawtooth', 0.16); tone(180, 0, 1.10, 'sine', 0.10); },
-        defib()   { tone(180, 0, 1.05, 'sawtooth', 0.13, 1900); tone(48, 1.10, 0.40, 'sine', 0.5); },
-        lubDub,
-        heartbeat(bpm) {
-            this.stopHeartbeat();
-            lubDub();
-            hbTimer = setInterval(lubDub, 60000 / (bpm || 66));
-        },
-        stopHeartbeat() { if (hbTimer) { clearInterval(hbTimer); hbTimer = null; } }
+        /* the only sound a phone ever makes: one quiet tick when you press BUZZ */
+        tick() {
+            const c = ac(); if (!c) return;
+            const t0 = c.currentTime;
+            const o = c.createOscillator(), g = c.createGain();
+            o.type = 'sine';
+            o.frequency.setValueAtTime(1000, t0);
+            g.gain.setValueAtTime(0.0001, t0);
+            g.gain.exponentialRampToValueAtTime(0.15, t0 + 0.008);
+            g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.06);
+            o.connect(g); g.connect(c.destination);
+            o.start(t0); o.stop(t0 + 0.08);
+        }
     };
 })();
 document.addEventListener('touchstart', function () { HCAudio.unlock(); }, { once: true });
@@ -303,24 +290,27 @@ function render() {
         const mine = (cb.id === myId) || (cb.user === myName);
         msg.innerText = mine ? "YOU BUZZED!" : cb.user + " buzzed!";
         msg.style.color = "#ff0055";
-        if (cb.user !== lastBuzzUser) { HCAudio.stopHeartbeat(); HCAudio.buzzIn(); lastBuzzUser = cb.user; }
+        if (cb.user !== lastBuzzUser) {
+            if (cb.id === myId && navigator.vibrate) navigator.vibrate([60, 40, 60]);
+            lastBuzzUser = cb.user;
+        }
         wasOpen = false;
     } else if (state.iAmLockedOut) {
         lastBuzzUser = null;
         btn.disabled = true; btn.className = "out"; btn.innerText = "OUT";
         msg.innerText = "Your team already answered - other teams only.";
         msg.style.color = "#888";
-        HCAudio.stopHeartbeat(); wasOpen = false;
+        wasOpen = false;
     } else if (state.buzzerState === 'closed') {
         lastBuzzUser = null;
         btn.disabled = true; btn.className = ""; btn.innerText = "WAIT...";
         msg.innerText = "Wait for question..."; msg.style.color = "#aaa";
-        HCAudio.stopHeartbeat(); wasOpen = false;
+        wasOpen = false;
     } else {
         lastBuzzUser = null;
         btn.disabled = false; btn.className = "active"; btn.innerText = "BUZZ!";
         msg.innerText = "GO!"; msg.style.color = "#00ff00";
-        if (!wasOpen) { HCAudio.beep(); HCAudio.heartbeat(72); wasOpen = true; }
+        wasOpen = true;
     }
 }
 
@@ -330,6 +320,7 @@ function buzz() {
     rRef.child('currentBuzz').transaction(function (c) {
         return c === null ? { user: myName, team: myTeam, id: myId, at: Date.now() } : undefined;
     });
+    HCAudio.tick();
     if (navigator.vibrate) navigator.vibrate(100);
 }
 
@@ -354,18 +345,14 @@ function renderFinal() {
             const el = document.getElementById('fj-status');
             if (s.exists() && el) el.innerText = "Wager locked: $" + s.val();
         });
-        HCAudio.heartbeat(84);
     } else if (stage === 'answer') {
-        HCAudio.stopHeartbeat();
         body.innerHTML =
             '<p class="fj-note">Team ' + myTeam + '</p>' +
             '<p>Read the board, then type your answer:</p>' +
             '<input type="text" id="fj-answer" placeholder="Your answer" autocomplete="off">' +
             '<button class="btn-gold" onclick="submitAnswer()">LOCK IN ANSWER</button>' +
             '<div id="fj-status" class="fj-note"></div>';
-        HCAudio.heartbeat(96);
     } else {
-        HCAudio.stopHeartbeat();
         body.innerHTML = '<p class="fj-note">Final Jeopardy complete.</p>' +
                          '<p style="font-size:1.3em; color:#ffd700;">Team ' + myTeam + ': $' + myScore + '</p>';
     }
@@ -379,7 +366,6 @@ function submitWager(cap) {
     rRef.child('final/wagers/team' + myTeam).set(v);
     document.getElementById('fj-status').innerText = "Wager locked: $" + v;
     el.disabled = true;
-    HCAudio.beep();
 }
 function submitAnswer() {
     const el = document.getElementById('fj-answer');
@@ -387,7 +373,6 @@ function submitAnswer() {
     rRef.child('final/answers/team' + myTeam).set(v || '(no answer)');
     document.getElementById('fj-status').innerText = "Answer locked in.";
     el.disabled = true;
-    HCAudio.beep();
 }
 
 /* a sleeping phone must not count as a departed student */
