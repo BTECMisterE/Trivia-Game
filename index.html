@@ -85,6 +85,12 @@
         <button class="btn-orange" onclick="resetScores()">RESET SCORES ONLY</button>
         <button class="btn-red"    onclick="newClass()">&#128465; NEW CLASS (Clear All)</button>
         <button class="btn-grey"   onclick="toggleMusic()" id="music-btn">&#127925; MONITOR: OFF</button>
+        <div style="display:flex; align-items:center; gap:8px; margin:6px 0 2px;">
+            <label for="vol-range" style="font-size:0.8em; color:#aaa; white-space:nowrap;">VOLUME</label>
+            <input type="range" id="vol-range" min="0" max="100" step="1" value="70" style="padding:0; margin:0;" oninput="setVol(this.value)">
+        </div>
+        <button class="btn-grey"   onclick="toggleMute()" id="mute-btn">MUTE</button>
+
         <button class="btn-grey"   onclick="endRoom()">END ROOM</button>
     </div>
 </div>
@@ -164,7 +170,10 @@
    so the cues sit in a room instead of sounding like a calculator.
    ============================================================ */
 const HCAudio = (function () {
-    let ctx = null, master = null, wet = null, hbTimer = null;
+    let ctx = null, master = null, wet = null, hbTimer = null, nextBeat = 0, hbGap = 0.9;
+    let vol = 0.7, prevVol = 0.7;
+    try { const sv = parseFloat(localStorage.getItem('triviaVol')); if (!isNaN(sv) && sv >= 0 && sv <= 1) vol = sv; } catch (e) { }
+    if (vol > 0) prevVol = vol;
 
     function buildReverb(c, seconds, decay) {
         const len = Math.floor(c.sampleRate * seconds);
@@ -184,7 +193,7 @@ const HCAudio = (function () {
             const comp = ctx.createDynamicsCompressor();
             comp.threshold.value = -14; comp.knee.value = 26;
             comp.ratio.value = 5; comp.attack.value = 0.004; comp.release.value = 0.22;
-            master = ctx.createGain(); master.gain.value = 0.85;
+            master = ctx.createGain(); master.gain.value = vol * 0.85;
             master.connect(comp); comp.connect(ctx.destination);
 
             const verb = buildReverb(ctx, 1.5, 2.6);
@@ -198,7 +207,7 @@ const HCAudio = (function () {
     /* one voice: oscillator -> lowpass -> ADSR -> master (+ reverb send) */
     function voice(o) {
         const c = ac(); if (!c) return;
-        const t0   = c.currentTime + (o.delay || 0);
+        const t0   = o.at !== undefined ? o.at : c.currentTime + (o.delay || 0);
         const dur  = o.dur || 0.2;
         const peak = o.gain === undefined ? 0.3 : o.gain;
         const atk  = o.attack === undefined ? 0.008 : o.attack;
@@ -231,7 +240,7 @@ const HCAudio = (function () {
     /* filtered noise burst - gives transients some air (buzzer click, defib hiss) */
     function noise(o) {
         const c = ac(); if (!c) return;
-        const t0 = c.currentTime + (o.delay || 0), dur = o.dur || 0.1;
+        const t0 = o.at !== undefined ? o.at : c.currentTime + (o.delay || 0), dur = o.dur || 0.1;
         const len = Math.max(1, Math.floor(c.sampleRate * dur));
         const buf = c.createBuffer(1, len, c.sampleRate);
         const d = buf.getChannelData(0);
@@ -262,10 +271,17 @@ const HCAudio = (function () {
     }
 
     /* two-thump heartbeat with a body resonance instead of a bare sine */
-    function lubDub() {
-        voice({ freq: 88, sweepTo: 44, delay: 0,    dur: 0.16, gain: 0.55, type: 'sine', attack: 0.004, cutoff: 380, send: 0.3 });
-        noise({ freq: 140, delay: 0,    dur: 0.05, gain: 0.06, filter: 'lowpass' });
-        voice({ freq: 66, sweepTo: 36, delay: 0.17, dur: 0.20, gain: 0.36, type: 'sine', attack: 0.006, cutoff: 300, send: 0.3 });
+    /* 'at' is an absolute AudioContext time (used by the lookahead scheduler);
+       without it the beat starts now. Thumps sit higher than a real heart so
+       laptop speakers can actually reproduce them. */
+    function lubDub(at) {
+        const c = ac(); if (!c) return;
+        const a = (typeof at === 'number') ? at : c.currentTime;
+        voice({ freq: 150, sweepTo: 90,  at: a,        dur: 0.16, gain: 0.38, type: 'sine',     attack: 0.004, cutoff: 900, send: 0.3 });
+        voice({ freq: 300, sweepTo: 180, at: a,        dur: 0.12, gain: 0.08, type: 'triangle', attack: 0.004, cutoff: 900, send: 0.2 });
+        noise({ freq: 140, at: a, dur: 0.05, gain: 0.04, filter: 'lowpass' });
+        voice({ freq: 120, sweepTo: 75,  at: a + 0.17, dur: 0.20, gain: 0.25, type: 'sine',     attack: 0.006, cutoff: 900, send: 0.3 });
+        voice({ freq: 240, sweepTo: 150, at: a + 0.17, dur: 0.14, gain: 0.08, type: 'triangle', attack: 0.006, cutoff: 900, send: 0.2 });
     }
 
     return {
@@ -298,21 +314,41 @@ const HCAudio = (function () {
         flatline() {
             note(392.00, 0,    0.14, 0.22);
             note(311.13, 0.12, 0.34, 0.22);
-            voice({ freq: 880, delay: 0.30, dur: 1.10, gain: 0.10, type: 'sine', cutoff: 2400, attack: 0.02, release: 0.5 });
-            voice({ freq: 440, delay: 0.30, dur: 1.10, gain: 0.05, type: 'sine', cutoff: 1800, attack: 0.02, release: 0.5 });
+            voice({ freq: 880, delay: 0.30, dur: 0.50, gain: 0.05, type: 'sine', cutoff: 2400, attack: 0.02, release: 0.25 });
+            voice({ freq: 440, delay: 0.30, dur: 0.50, gain: 0.025, type: 'sine', cutoff: 1800, attack: 0.02, release: 0.25 });
         },
 
         /* daily double - charge-up whine, then the thump */
         defib() {
-            voice({ freq: 160, sweepTo: 2100, delay: 0, dur: 1.00, gain: 0.13, type: 'sawtooth', cutoff: 900, cutoffTo: 7000, attack: 0.3 });
-            noise({ freq: 800, freqTo: 6000, delay: 0.2, dur: 0.8, gain: 0.04 });
-            voice({ freq: 120, sweepTo: 34, delay: 1.02, dur: 0.55, gain: 0.6, type: 'sine', attack: 0.003, cutoff: 400, send: 0.4 });
-            noise({ freq: 2500, delay: 1.02, dur: 0.12, gain: 0.14, filter: 'highpass' });
+            voice({ freq: 160, sweepTo: 2100, delay: 0, dur: 0.70, gain: 0.08, type: 'triangle', cutoff: 900, cutoffTo: 7000, attack: 0.3 });
+            noise({ freq: 800, freqTo: 6000, delay: 0.15, dur: 0.55, gain: 0.04 });
+            voice({ freq: 120, sweepTo: 34, delay: 0.72, dur: 0.55, gain: 0.6, type: 'sine', attack: 0.003, cutoff: 400, send: 0.4 });
+            noise({ freq: 2500, delay: 0.72, dur: 0.12, gain: 0.14, filter: 'highpass' });
         },
 
         lubDub,
-        heartbeat(bpm) { this.stopHeartbeat(); lubDub(); hbTimer = setInterval(lubDub, 60000 / (bpm || 66)); },
-        stopHeartbeat() { if (hbTimer) { clearInterval(hbTimer); hbTimer = null; } }
+        /* lookahead scheduler: a 100 ms timer queues each beat at an exact
+           AudioContext time, so timer jitter never makes the rhythm wobble */
+        heartbeat(bpm) {
+            this.stopHeartbeat();
+            const c = ac(); if (!c) return;
+            hbGap = 60 / (bpm || 66);
+            nextBeat = c.currentTime + 0.05;
+            hbTimer = setInterval(function () {
+                while (nextBeat < c.currentTime + 0.25) { lubDub(nextBeat); nextBeat += hbGap; }
+            }, 100);
+        },
+        stopHeartbeat() { if (hbTimer) { clearInterval(hbTimer); hbTimer = null; } },
+
+        /* master volume 0..1, remembered between sessions */
+        setVolume(v) {
+            v = Math.max(0, Math.min(1, +v || 0));
+            vol = v; if (v > 0) prevVol = v;
+            ac(); if (master) master.gain.value = v * 0.85;
+            try { localStorage.setItem('triviaVol', String(v)); } catch (e) { }
+        },
+        getVolume() { return vol; },
+        toggleMute() { this.setVolume(vol > 0 ? 0 : prevVol); return vol; }
     };
 })();
 document.addEventListener('click', function () { HCAudio.unlock(); }, { once: true });
@@ -815,6 +851,16 @@ function shuffleTeams() {
     });
 }
 
+function syncVolUI() {
+    const v = HCAudio.getVolume();
+    const r = document.getElementById('vol-range'), m = document.getElementById('mute-btn');
+    if (r) r.value = Math.round(v * 100);
+    if (m) m.innerText = (v === 0) ? "UNMUTE" : "MUTE";
+}
+function setVol(p) { HCAudio.setVolume((parseInt(p, 10) || 0) / 100); syncVolUI(); }
+function toggleMute() { HCAudio.toggleMute(); syncVolUI(); }
+window.addEventListener('load', syncVolUI);
+
 function toggleMusic() {
     monitorOn = !monitorOn;
     const b = document.getElementById('music-btn');
@@ -858,7 +904,7 @@ function fjOpenWagers() {
     rRef.child('phase').set('final');
     rRef.child('buzzerState').set('closed');
     showFJStep('fj-wagering');
-    HCAudio.heartbeat(84);
+    if (monitorOn) HCAudio.heartbeat(84);
 
     rRef.child('final/wagers').off();
     rRef.child('final/wagers').on('value', function (s) {
@@ -880,7 +926,7 @@ function fjRevealClue() {
     document.getElementById('fj-q-box').innerText = document.getElementById('fj-q').value.trim();
     showFJStep('fj-clue');
     HCAudio.defib();
-    HCAudio.heartbeat(96);
+    if (monitorOn) HCAudio.heartbeat(96);
 
     rRef.child('final/answers').off();
     rRef.child('final/answers').on('value', function (s) {
