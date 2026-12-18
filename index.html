@@ -30,7 +30,7 @@
         .cell:hover { background: #1e2d55; }
         .cell.used { opacity: 0.15; cursor: default; }
 
-        #theater { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: #1a1a2e; z-index: 2000; flex-direction: column; justify-content: center; align-items: center; padding: 30px; overflow-y: auto; }
+        #theater { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: #1a1a2e; z-index: 2000; flex-direction: column; justify-content: center; align-items: center; padding: 30px; padding-top: 70px; overflow-y: auto; }
         #buzzer-notif { background: #e94560; padding: 18px 30px; border-radius: 10px; display: none; font-size: 2em; border: 4px solid white; margin-bottom: 18px; }
         #debug-bar { background: #fff; color: black; font-size: 10px; padding: 3px; border-radius: 3px; }
 
@@ -46,6 +46,9 @@
         .wide { width: 620px; max-width: 92vw; }
         .fj-row { display:flex; align-items:center; gap:12px; background:#222; padding:10px 14px; border-radius:6px; margin:6px 0; text-align:left; }
         .fj-row .nm { flex:1; }
+        .chip { background:#222; border:1px solid #ffd700; border-radius:6px; transition: background 0.3s; }
+        .chip.flash-up   { background:#28a745 !important; }
+        .chip.flash-down { background:#e94560 !important; }
     </style>
 </head>
 <body>
@@ -102,6 +105,7 @@
 </div>
 
 <div id="theater">
+    <div id="th-scores" style="position:absolute; top:10px; left:0; width:100%; display:flex; justify-content:center; flex-wrap:wrap; gap:12px; font-size:1.3em;"></div>
     <!-- normal clue -->
     <div id="t-normal" style="display:none; width:100%; text-align:center;">
         <div id="buzzer-notif">&#128276; <span id="th-user">NAME</span><br><small id="th-team" style="font-size:0.5em;">TEAM ?</small></div>
@@ -412,6 +416,7 @@ function activateRoom() {
     rRef.child('final').set(null);
     rRef.child('metadata').set({ status: 'active', time: Date.now(), lastSeen: Date.now(), teams: teamMax });
     iRef.set({ status: 'active', lastSeen: Date.now() });
+    rRef.child('scores').set(null);          // new session = fresh scores (nothing carried over from last class)
 
     /* The room is NOT deleted when this laptop blips. It stays listed, and a
        heartbeat keeps it fresh; students filter out rooms unseen for 6 hours. */
@@ -437,6 +442,7 @@ function activateRoom() {
 
     setupBuzzerListener();
     watchRoster();
+    setupScoreboard();      // scoreboard is live as soon as the room is, and re-attaches after detachRoomListeners()
 }
 
 /* re-assert the room after any network blip (this laptop losing Wi-Fi no longer
@@ -784,19 +790,46 @@ function addScore(team, amount) {
     rRef.child('scores/team' + team).transaction(function (v) { return (v || 0) + amount; });
 }
 
+let prevScores = {};
+function flashChip(id, cls) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.classList.remove('flash-up', 'flash-down');
+    void el.offsetWidth;
+    el.classList.add(cls);
+    setTimeout(function () { el.classList.remove(cls); }, 900);
+}
+
 function setupScoreboard() {
+    if (!rRef) return;
     const sDiv = document.getElementById('score-display');
-    sDiv.innerHTML = "";
+    const tDiv = document.getElementById('th-scores');
+    let sHtml = "", tHtml = "";
+    prevScores = {};
     for (let i = 1; i <= 6; i++) rRef.child('scores/team' + i).off();   // no stacked listeners on a 2nd lesson
     for (let i = 1; i <= teamMax; i++) {
-        sDiv.innerHTML += '<div style="background:#222; padding:10px; border:1px solid #ffd700; border-radius:5px;">T' + i +
-                          ': <span id="score-' + i + '" style="color:#ffd700;">0</span></div>';
+        sHtml += '<div id="chip-' + i + '" class="chip" style="min-width:140px; padding:10px 14px;">' +
+                 '<div style="font-size:0.6em; color:#aaa; letter-spacing:2px;">TEAM ' + i + '</div>' +
+                 '<div id="score-' + i + '" style="color:#ffd700; font-size:2em; font-weight:bold;">$0</div></div>';
+        tHtml += '<div id="th-chip-' + i + '" class="chip" style="padding:4px 12px;">T' + i +
+                 ' <span id="th-score-' + i + '" style="color:#ffd700; font-weight:bold;">$0</span></div>';
     }
+    sDiv.innerHTML = sHtml;
+    tDiv.innerHTML = tHtml;
     for (let i = 1; i <= teamMax; i++) {
         (function (n) {
             rRef.child('scores/team' + n).on('value', function (sv) {
-                const el = document.getElementById('score-' + n);
-                if (el) el.innerText = sv.val() || 0;
+                const val = sv.val() || 0;
+                const txt = (val < 0 ? '-$' + Math.abs(val) : '$' + val);
+                const a = document.getElementById('score-' + n), b = document.getElementById('th-score-' + n);
+                if (a) a.innerText = txt;
+                if (b) b.innerText = txt;
+                if (prevScores[n] !== undefined && prevScores[n] !== val) {
+                    const cls = val > prevScores[n] ? 'flash-up' : 'flash-down';
+                    flashChip('chip-' + n, cls);
+                    flashChip('th-chip-' + n, cls);
+                }
+                prevScores[n] = val;
             });
         })(i);
     }
