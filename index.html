@@ -84,6 +84,7 @@
         <strong>3. CONTROLS</strong>
         <div id="roster-line" style="font-size:0.8em; color:#aaa; margin:6px 0;">0 players</div>
         <button class="btn-green"  onclick="shuffleTeams()">SHUFFLE TEAMS</button>
+        <button class="btn-blue"   onclick="assignLateJoiners()">ASSIGN LATE JOINERS</button>
         <button class="btn-gold"   onclick="startFinal()">&#127942; FINAL JEOPARDY</button>
         <button class="btn-orange" onclick="resetScores()">RESET SCORES ONLY</button>
         <button class="btn-red"    onclick="newClass()">&#128465; NEW CLASS (Clear All)</button>
@@ -881,6 +882,33 @@ function shuffleTeams() {
         rRef.child('players').update(updates);
         HCAudio.beep();
         alert("Teams Shuffled!");
+    });
+}
+
+/* Late joiners: anyone with no team goes to the smallest team (ties -> lowest
+   number). Existing teams are left alone. One multi-path update. */
+function assignLateJoiners() {
+    if (!rRef) return;
+    rRef.child('players').once('value', function (s) {
+        const players = s.val();
+        if (!players) return alert("No players!");
+        const counts = {}, loose = [];
+        for (let i = 1; i <= teamMax; i++) counts[i] = 0;
+        Object.keys(players).forEach(function (id) {
+            const p = players[id] || {};
+            const t = validTeam(p.team);
+            if (t) counts[t]++; else loose.push(id);
+        });
+        if (!loose.length) return alert("Everyone already has a team.");
+        const updates = {};
+        loose.forEach(function (id) {
+            let best = 1;
+            for (let i = 2; i <= teamMax; i++) if (counts[i] < counts[best]) best = i;
+            updates[id + '/team'] = best;
+            counts[best]++;
+        });
+        rRef.child('players').update(updates);
+        alert(loose.length + " late joiner(s) assigned.");
     });
 }
 
